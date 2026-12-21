@@ -1,6 +1,6 @@
-import { supabase } from '../../lib/supabase'
+                                  import { supabase } from '../../lib/supabase'
 import { type DeviceFilters, type DeviceAssignee, EMPTY_DEVICE_FILTERS, searchOrExpression } from './deviceFilters'
-
+import {assignmentOverviewApi,ASSIGNMENTS_PAGE_SIZE} from '../assignments/assignmentOverviewApi'
 export class DeviceApiError extends Error {
   constructor(message: string, readonly code: string) {
     super(message)
@@ -155,27 +155,32 @@ export const deviceApi = {
     return { devices: (data ?? []) as DeviceRecord[], total: count ?? 0 }
   },
 
-  // Gibt nur Benutzer mit aktiven Zuweisungen zurück. Namen werden nur dann
-  // angezeigt, wenn die vorhandenen Profile-RLS-Policies sie freigeben.
-  // Diese Lesefunktion ist bewusst auf Benutzer mit Gesamtansicht begrenzt.
-  async assignees(canViewAll: boolean): Promise<DeviceAssignee[]> {
-    if (!canViewAll) return []
-    const db = await requireSession()
-    const { data: assignments, error } = await db.from('assignments')
-      .select('employee_id')
-      .is('returned_at', null)
-    if (error) throw classifyError(error.code)
-    const ids = [...new Set((assignments ?? []).map((row: { employee_id: string }) => row.employee_id))]
-    if (ids.length === 0) return []
-    const { data: profiles } = await db.from('profiles')
-      .select('id,first_name,last_name')
-      .in('id', ids)
-    const byId = new Map((profiles ?? []).map((row: { id: string; first_name: string | null; last_name: string | null }) => [
-      row.id, `${row.first_name ?? ''} ${row.last_name ?? ''}`.trim(),
-    ] as const))
-    return ids.map((id) => ({ id, label: byId.get(id) || `Mitarbeiter (${id.slice(0, 8)})` }))
-      .sort((left, right) => left.label.localeCompare(right.label, 'de'))
-  },
+ // // Lädt alle Mitarbeitenden mit aktiven Gerätezuweisungen über die bestehende
+// Zuweisungsübersicht, berücksichtigt alle Ergebnisseiten, entfernt doppelte
+// Einträge und sortiert die Mitarbeiternamen alphabetisch für den Filter.
+async assignees(canViewAll: boolean): Promise<DeviceAssignee[]> {
+  if (!canViewAll) return []
+  const employees = new Map<string, DeviceAssignee>()
+  let page = 0
+
+  while (true) {
+    const result = await assignmentOverviewApi.list('active', page)
+    for (const item of result.items) {
+      employees.set(item.employee_id, {
+        id: item.employee_id,
+        label: item.employee_name,
+      })
+    }
+
+    page++
+    if (
+      result.items.length === 0 ||
+      page * ASSIGNMENTS_PAGE_SIZE >= result.total
+    ) break
+  }
+  return Array.from(employees.values())
+    .sort((a, b) => a.label.localeCompare(b.label, 'de'))
+},
 
   async create(input: NewDeviceInput, createdBy: string): Promise<void> {
     const db = await requireSession()
